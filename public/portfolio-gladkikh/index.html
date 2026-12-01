@@ -16,16 +16,52 @@ function asset(k){
  return cache.get(k);
 }
 function openCase(k){if(Object.hasOwn(pages,k))location.hash=token+(k==='index'?'':'/'+k)}
+let disposeMedia=()=>{};
+function hydrateMedia(frame,job){
+ const doc=frame.contentDocument,win=frame.contentWindow;
+ const observer=new win.IntersectionObserver(entries=>{for(const entry of entries){if(entry.isIntersecting)load(entry.target)}},{rootMargin:'240px'});
+ disposeMedia=()=>observer.disconnect();
+ async function load(el){
+  if(el.dataset.portfolioLoading||job!==version)return;
+  el.dataset.portfolioLoading='1';
+  try{
+   for(const attr of ['src','poster']){
+    const name=el.getAttribute('data-portfolio-'+attr);
+    if(!name||(el.tagName==='VIDEO'&&attr==='src'))continue;
+    const url=await asset(name);
+    if(job!==version)return;
+    el.setAttribute(attr,url);el.removeAttribute('data-portfolio-'+attr);
+   }
+   observer.unobserve(el);
+  }catch{el.dataset.portfolioLoading='';el.title='Не удалось загрузить. Нажмите, чтобы повторить.';el.addEventListener('click',()=>load(el),{once:true})}
+ }
+ doc.querySelectorAll('[data-portfolio-src],[data-portfolio-poster]').forEach(el=>{
+  observer.observe(el);
+  if(el.tagName==='VIDEO'&&el.hasAttribute('data-portfolio-src')){
+   el.addEventListener('click',async()=>{
+    const name=el.getAttribute('data-portfolio-src');if(!name||el.dataset.videoLoading)return;
+    el.dataset.videoLoading='1';
+    try{const url=await asset(name);if(job!==version)return;el.src=url;el.removeAttribute('data-portfolio-src');await el.play()}
+    catch{el.title='Не удалось загрузить видео. Нажмите, чтобы повторить.'}
+    finally{el.dataset.videoLoading=''}
+   });
+  }
+ });
+ const fontName=Object.keys(resources).find(n=>n.endsWith('.ttf'));
+ if(fontName)asset(fontName).then(async url=>{
+  if(job!==version)return;
+  const face=new win.FontFace('Somic','url("'+url+'")',{weight:'100 900',display:'swap'});
+  await face.load();if(job===version)doc.fonts.add(face);
+ }).catch(()=>{});
+}
 async function route(){
  const job=++version,k=location.hash.slice(1).split('/')[1]||'index';
  if(!Object.hasOwn(pages,k))return openCase('index');
- const source=pages[k],urls=new Map();
- const names=[...new Set(Array.from(source.matchAll(/@@([^@]+)@@/g),m=>m[1]))];
- await Promise.all(names.map(async n=>urls.set(n,await asset(n))));
- if(job!==version)return;
+ disposeMedia();
  let frame=document.querySelector('iframe');
  if(!frame){frame=document.createElement('iframe');frame.title='Портфолио';frame.allow='fullscreen';document.body.append(frame)}
- frame.srcdoc=source.replace(/@@([^@]+)@@/g,(_,n)=>urls.get(n));
+ frame.onload=()=>{if(job===version)hydrateMedia(frame,job)};
+ frame.srcdoc=pages[k].replace(/\b(src|poster)="@@([^@]+)@@"/g,(_,attr,name)=>'data-portfolio-'+attr+'="'+name+'"').replace(/@@([^@]+)@@/g,'data:,');
 }
 function showError(){document.querySelector('iframe')?.remove();statusLine.textContent='Не удалось открыть портфолио. Проверьте подключение и откройте полную ссылку из сообщения.'}
 (async()=>{
