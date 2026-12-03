@@ -8,34 +8,41 @@ async function readFile(name){
  const bytes=new Uint8Array(await response.arrayBuffer());
  return crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.subarray(0,12)},key,bytes.subarray(12));
 }
-function asset(k){
- if(!cache.has(k)){
-   const {name,mime}=resources[k];
-   cache.set(k,readFile(name).then(data=>URL.createObjectURL(new Blob([data],{type:mime}))).catch(e=>{cache.delete(k);throw e}));
+function asset(k,preview=false){
+ const item=resources[k],usePreview=preview&&item.preview,cacheKey=k+(usePreview?':preview':'');
+ if(!cache.has(cacheKey)){
+  const {name,mime}=usePreview||item;
+  cache.set(cacheKey,readFile(name).then(data=>URL.createObjectURL(new Blob([data],{type:mime}))).catch(e=>{cache.delete(cacheKey);throw e}));
  }
- return cache.get(k);
+ return cache.get(cacheKey);
 }
 function openCase(k){if(Object.hasOwn(pages,k))location.hash=token+(k==='index'?'':'/'+k)}
 let disposeMedia=()=>{};
 function hydrateMedia(frame,job){
- const doc=frame.contentDocument,win=frame.contentWindow;
- const observer=new win.IntersectionObserver(entries=>{for(const entry of entries){if(entry.isIntersecting)load(entry.target)}},{rootMargin:'240px'});
- disposeMedia=()=>observer.disconnect();
+ const doc=frame.contentDocument,win=frame.contentWindow,items=[...doc.querySelectorAll('[data-portfolio-src],[data-portfolio-poster]')];
+ let stopped=false,active=0;const queue=[],queued=new Set(),previewKeys=new Map();
+ function enqueue(el,urgent=false){
+  if(stopped||el.dataset.portfolioLoaded)return;
+  if(queued.has(el)){if(urgent){const i=queue.indexOf(el);if(i>=0){queue.splice(i,1);queue.unshift(el)}}return}
+  queued.add(el);urgent?queue.unshift(el):queue.push(el);pump();
+ }
+ function pump(){while(!stopped&&active<4&&queue.length){const el=queue.shift();active++;load(el).finally(()=>{active--;pump()})}}
  async function load(el){
-  if(el.dataset.portfolioLoading||job!==version)return;
-  el.dataset.portfolioLoading='1';
+  if(job!==version||stopped)return;
   try{
    for(const attr of ['src','poster']){
     const name=el.getAttribute('data-portfolio-'+attr);
     if(!name||(el.tagName==='VIDEO'&&attr==='src'))continue;
-    const url=await asset(name);
-    if(job!==version)return;
+    const url=await asset(name,true);if(job!==version||stopped)return;
+    if(resources[name]?.preview)previewKeys.set(url,name);
+    if(el.tagName==='IMG')el.loading='eager';
     el.setAttribute(attr,url);el.removeAttribute('data-portfolio-'+attr);
    }
-   observer.unobserve(el);
-  }catch{el.dataset.portfolioLoading='';el.title='Не удалось загрузить. Нажмите, чтобы повторить.';el.addEventListener('click',()=>load(el),{once:true})}
+   el.dataset.portfolioLoaded='1';observer.unobserve(el);
+  }catch{queued.delete(el);el.title='Не удалось загрузить. Нажмите, чтобы повторить.';el.addEventListener('click',()=>enqueue(el,true),{once:true})}
  }
- doc.querySelectorAll('[data-portfolio-src],[data-portfolio-poster]').forEach(el=>{
+ const observer=new win.IntersectionObserver(entries=>{for(const e of entries)if(e.isIntersecting)enqueue(e.target,true)},{rootMargin:'1400px'});
+ items.forEach(el=>{
   observer.observe(el);
   if(el.tagName==='VIDEO'&&el.hasAttribute('data-portfolio-src')){
    el.addEventListener('click',async()=>{
@@ -47,6 +54,18 @@ function hydrateMedia(frame,job){
    });
   }
  });
+ // Start gallery previews before the reader reaches them; keep movies on demand.
+ const warmup=win.setTimeout(()=>items.forEach(el=>enqueue(el)),300);
+ // Existing gallery dialogs open the preview immediately, then receive the original.
+ const dialogs=new win.MutationObserver(()=>{
+  doc.querySelectorAll('dialog[open] img').forEach(img=>{
+   const source=img.src,name=previewKeys.get(source);if(!name||img.dataset.fullLoading===source)return;
+   img.dataset.fullLoading=source;
+   asset(name).then(url=>{if(job===version&&img.closest('dialog')?.open&&img.src===source)img.src=url}).catch(()=>{}).finally(()=>{delete img.dataset.fullLoading});
+  });
+ });
+ doc.querySelectorAll('dialog').forEach(el=>dialogs.observe(el,{subtree:true,attributes:true,attributeFilter:['open','src']}));
+ disposeMedia=()=>{stopped=true;queue.length=0;observer.disconnect();dialogs.disconnect();win.clearTimeout(warmup)};
  const fontName=Object.keys(resources).find(n=>n.endsWith('.ttf'));
  if(fontName)asset(fontName).then(async url=>{
   if(job!==version)return;
